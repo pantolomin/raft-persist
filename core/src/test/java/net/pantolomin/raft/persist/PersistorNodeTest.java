@@ -1,21 +1,29 @@
 package net.pantolomin.raft.persist;
 
+import io.microraft.RaftNodeStatus;
+import io.microraft.RaftRole;
 import lombok.extern.slf4j.Slf4j;
 import net.pantolomin.raft.persist.raft.LocalEndpoint;
 import net.pantolomin.raft.persist.raft.LocalTransport;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static org.awaitility.Awaitility.await;
+
 @Slf4j
 public class PersistorNodeTest {
+    public static final Duration TIMEOUT = Duration.ofSeconds(5L);
     private Map<LocalEndpoint, PersistorNode<LocalEndpoint, LocalTransport>> nodes;
 
     @BeforeEach
@@ -32,6 +40,15 @@ public class PersistorNodeTest {
                         .build()
         ));
         this.nodes.forEach((endpoint, node) -> node.start());
+        await().atMost(TIMEOUT).until(() -> this.nodes.values().stream()
+                .allMatch(n -> n.getStatus() == RaftNodeStatus.ACTIVE));
+        PersistorNode<LocalEndpoint, LocalTransport> leader = await().atMost(TIMEOUT).until(
+                () -> this.nodes.values().stream()
+                        .filter(n -> n.getRole().filter(role -> role == RaftRole.LEADER).isPresent())
+                        .findAny().orElse(null),
+                Matchers.notNullValue()
+        );
+        log.info("Leader is: {}", leader.getLocalEndpoint());
     }
 
     @AfterEach
@@ -52,8 +69,25 @@ public class PersistorNodeTest {
         }
     }
 
+    // ************************************************************************
+    // ************************************************************************
+    // TESTS
+    // ************************************************************************
+    // ************************************************************************
+
     @Test
-    public void testStartAndStop() throws InterruptedException {
-        Thread.sleep(6000L); // Wait for some time to let the nodes run
+    public void testStartAndStop() {
+        AtomicLong transactionId = new AtomicLong();
+        List<CompletionStage<Boolean>> persistOperations = this.nodes.values().stream()
+                .map(node -> node.persist(Long.toString(transactionId.incrementAndGet()), null, List.of()))
+                .toList();
+        persistOperations.forEach(future -> {
+            try {
+                Boolean result = future.toCompletableFuture().join();
+                log.info("Persist operation result: {}", result);
+            } catch (Exception e) {
+                log.error("Error while persisting", e);
+            }
+        });
     }
 }
